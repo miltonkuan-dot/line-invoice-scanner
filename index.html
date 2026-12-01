@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>發票即時掃描兌獎</title>
+  <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Microsoft JhengHei", sans-serif;
+      background: #0F172A;
+      color: #F8FAFC;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 380px;
+      background: #1E293B;
+      border-radius: 20px;
+      padding: 28px 22px;
+      text-align: center;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.35);
+    }
+    .icon { font-size: 46px; margin-bottom: 12px; }
+    h1 { font-size: 20px; font-weight: 700; margin-bottom: 10px; }
+    .status {
+      font-size: 14px;
+      color: #CBD5E1;
+      line-height: 1.6;
+      min-height: 44px;
+      margin-bottom: 20px;
+      white-space: pre-line;
+    }
+    .btn {
+      width: 100%;
+      padding: 14px 18px;
+      border: none;
+      border-radius: 12px;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-bottom: 10px;
+    }
+    .btn-primary { background: #1565C0; color: #FFFFFF; }
+    .btn-secondary { background: #334155; color: #E2E8F0; }
+    .tip {
+      margin-top: 10px;
+      font-size: 12px;
+      color: #94A3B8;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon" id="icon">📷</div>
+    <h1 id="title">發票即時掃描</h1>
+    <div class="status" id="status">正在啟動鏡頭掃描發票...</div>
+    <button class="btn btn-primary" id="btnScan" style="display:none;" onclick="startScan()">重新掃描發票</button>
+    <button class="btn btn-secondary" id="btnClose" style="display:none;" onclick="closeToChat()">返回聊天室</button>
+    <div class="tip">請將鏡頭對準電子發票左下角（左邊那顆）二維條碼，掃到後將自動辨識並跳回主畫面顯示得獎資訊。</div>
+  </div>
+
+  <script>
+    // 請將下方 LIFF_ID 換成 LINE Developers 建立之 LIFF ID（格式如 2012858794-xxxxxxxx）
+    const LIFF_ID = "__LIFF_ID__";
+    const GAS_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbzni80o7h8y8w3hgpk4sWzbn5KQ3lhL9klofeGMEI41LTSMhF7dFc7i4j0O_dBiUzU30Q/exec";
+
+    let currentUserId = "";
+
+    function setUI(icon, title, statusText, showButtons) {
+      document.getElementById("icon").textContent = icon;
+      document.getElementById("title").textContent = title;
+      document.getElementById("status").textContent = statusText;
+      document.getElementById("btnScan").style.display = showButtons ? "block" : "none";
+      document.getElementById("btnClose").style.display = showButtons ? "block" : "none";
+    }
+
+    function closeToChat() {
+      if (typeof liff !== "undefined" && liff.isInClient()) {
+        liff.closeWindow();
+      } else {
+        window.close();
+      }
+    }
+
+    async function sendQrToBackend(qrValue) {
+      setUI("⏳", "自動兌獎中", "已讀取發票條碼，正在比對財政部開獎號碼...", false);
+      const url = `${GAS_WEBAPP_URL}?action=scan_qr&qr=${encodeURIComponent(qrValue)}&uid=${encodeURIComponent(currentUserId)}`;
+
+      try {
+        const resp = await fetch(url, { method: "GET", redirect: "follow" });
+        const data = await resp.json();
+        if (!data.ok) {
+          if (data.reason === "RIGHT_QR") {
+            setUI("👈", "請掃左邊條碼", "剛才掃到右邊條碼囉！請改對準發票「左下角左邊」那顆條碼。", true);
+            setTimeout(() => startScan(), 1200);
+            return;
+          }
+          if (data.reason === "NOT_INVOICE_QR") {
+            setUI("⚠️", "非台灣電子發票條碼", "無法從此條碼讀出發票號碼，請對準電子發票左方二維條碼重試。", true);
+            return;
+          }
+          setUI("⚠️", "兌獎處理異常", data.message || "請稍後再試一次。", true);
+          return;
+        }
+        // 兌獎完成並已推播回聊天室主畫面 → 立即自動跳回主畫面！
+        setUI("✅", "辨識完成", "已將結果送回聊天室，正在跳回主畫面...", false);
+        setTimeout(() => closeToChat(), 250);
+      } catch (err) {
+        // 即使跨網域讀取回應受限，以 no-cors 補送一次確保後端完成兌獎與推播
+        try {
+          await fetch(url, { method: "GET", mode: "no-cors" });
+          setUI("✅", "已送出兌獎", "正在跳回聊天室主畫面顯示結果...", false);
+          setTimeout(() => closeToChat(), 600);
+        } catch (err2) {
+          setUI("❌", "網路連線失敗", "無法連線至兌獎伺服器，請確認網路後重試。", true);
+        }
+      }
+    }
+
+    async function startScan() {
+      if (typeof liff === "undefined" || !liff.scanCodeV2) {
+        setUI("⚠️", "請在手機聊天室開啟", "此即時掃描功能須從手機聊天室內點選「相機掃描」開啟。", true);
+        return;
+      }
+      setUI("📷", "對準發票左方條碼", "對準後將自動辨識，無須按快門...", false);
+      try {
+        const result = await liff.scanCodeV2();
+        const qrValue = (result && result.value) ? result.value.trim() : "";
+        if (!qrValue) {
+          setUI("📷", "已取消掃描", "點擊下方按鈕可重新掃描發票，或直接返回聊天室。", true);
+          return;
+        }
+        await sendQrToBackend(qrValue);
+      } catch (err) {
+        setUI("📷", "掃描未完成", "已關閉鏡頭或權限未開啟，可點擊下方重新掃描。", true);
+      }
+    }
+
+    async function boot() {
+      try {
+        if (!LIFF_ID || LIFF_ID === "__LIFF_ID__") {
+          setUI("⚙️", "尚未填入掃描頁編號", "請先完成 LIFF 應用程式綁定。", true);
+          return;
+        }
+        await liff.init({ liffId: LIFF_ID });
+        if (liff.isLoggedIn()) {
+          try {
+            const profile = await liff.getProfile();
+            currentUserId = profile.userId || "";
+          } catch (e) {}
+        }
+        await startScan();
+      } catch (err) {
+        setUI("❌", "初始化失敗", String(err && err.message ? err.message : err), true);
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>
